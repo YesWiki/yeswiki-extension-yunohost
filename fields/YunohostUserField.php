@@ -7,6 +7,8 @@ use Psr\Container\ContainerInterface;
 use YesWiki\Bazar\Exception\UserFieldException;
 use YesWiki\Bazar\Service\FormManager;
 use YesWiki\Bazar\Field\BazarField;
+use YesWiki\Bazar\Field\EnumField;
+use YesWiki\Bazar\Field\TagsField;
 use YesWiki\Core\Controller\AuthController;
 use YesWiki\Core\Controller\UserController;
 use YesWiki\Core\Exception\UserNameAlreadyUsedException;
@@ -207,6 +209,10 @@ class YunohostUserField extends BazarField
         }
 
         if ($value && $this->isUserByName($value)) {
+            $value = $userManager->getOneByName($value)['name'];
+            if (!$this->mayActAs($value)) {
+                throw new UserFieldException(_t('BAZ_USER_FIELD_NOT_YOUR_ACCOUNT'));
+            }
             $wikiName = $value;
             // add in groups
             $this->addUserToGroups($wikiName, $entry);
@@ -363,6 +369,19 @@ class YunohostUserField extends BazarField
         );
     }
 
+    /**
+     * Only the account itself, or an admin, may link an entry to an existing account.
+     */
+    private function mayActAs(string $userName): bool
+    {
+        if ($this->getWiki()->UserIsAdmin()) {
+            return true;
+        }
+        $loggedUser = $this->getService(AuthController::class)->getLoggedUser();
+
+        return !empty($loggedUser['name']) && $loggedUser['name'] === $userName;
+    }
+
     private function isUserByName(string $userName): bool
     {
         $userManager = $this->getService(UserManager::class);
@@ -421,9 +440,8 @@ class YunohostUserField extends BazarField
                 if (substr($groupName, 0, 1) !== '@') {
                     // field name
                     $field = $formManager->findFieldFromNameOrPropertyName($groupName, $entry['id_typeannonce']);
-                    if (!empty($field) && !empty($entry[$field->getPropertyName()])) {
-                        $groupsNamesFromField = explode(',', $entry[$field->getPropertyName()]);
-                        foreach ($groupsNamesFromField as $groupNameFromField) {
+                    if (!empty($field)) {
+                        foreach ($this->groupNamesChosenIn($field, $entry) as $groupNameFromField) {
                             if ($this->userMustBeAddedToGroup($wikiName, $groupNameFromField, $forceGroupCreation, $userManager, $existingsGroups)) {
                                 $groupsNames[] = $groupNameFromField;
                             }
@@ -448,6 +466,25 @@ class YunohostUserField extends BazarField
         }
     }
 
+    /** Group names picked in a field: only an admin may name one the field does not offer. */
+    private function groupNamesChosenIn(BazarField $field, array $entry): array
+    {
+        $value = $entry[$field->getPropertyName()] ?? '';
+        if (!is_string($value) || $value === '') {
+            return [];
+        }
+        $names = explode(',', $value);
+        if ($this->getWiki()->UserIsAdmin()) {
+            return $names;
+        }
+        if (!$field instanceof EnumField || $field instanceof TagsField) {
+            return [];
+        }
+        $options = $field->getOptions() ?? [];
+
+        return array_values(array_filter($names, fn ($name) => array_key_exists($name, $options)));
+    }
+
     private function userMustBeAddedToGroup(
         string $wikiName,
         string $groupName,
@@ -455,7 +492,10 @@ class YunohostUserField extends BazarField
         UserManager $userManager,
         array $existingsGroups
     ) {
-        if (!preg_match('/^[A-Za-z0-9]+$/m', $groupName)) {
+        if (!preg_match('/^[A-Za-z0-9]+$/D', $groupName)) {
+            return false;
+        }
+        if (strtolower($groupName) === ADMIN_GROUP && !$this->getWiki()->UserIsAdmin()) {
             return false;
         }
 
